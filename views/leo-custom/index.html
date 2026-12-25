@@ -14,7 +14,7 @@
       <div class="connection"><span id="connection">正在连接</span><button id="refresh" type="button">更新资料</button></div>
     </header>
     <main>
-      <div class="page-heading"><div><p class="eyebrow">ASTRBOT PLUGIN · V2.1</p><h1>Leo QQ 社区管理中心</h1><p class="muted">群管理、活动协作与维护发布，连接当前 AstrBot 实例。</p></div><span class="edition" id="edition">正在读取功能</span></div>
+      <div class="page-heading"><div><p class="eyebrow">ASTRBOT PLUGIN · V3.0</p><h1>Leo QQ 社区管理中心</h1><p class="muted">群管理、活动协作与维护发布，连接当前 AstrBot 实例。</p></div><span class="edition" id="edition">正在读取功能</span></div>
       <div id="notice" class="notice" role="status" aria-live="polite">正在等候 AstrBot 宿主连接…</div>
       <div class="scope-bar"><label for="group">目前管理群组</label><select id="group"><option value="">尚未加载群组</option></select><span id="updated" class="muted">尚未更新</span></div>
       <section id="metrics" class="metrics" aria-label="运行摘要"></section>
@@ -31,7 +31,7 @@
       <section id="overview" class="panel" aria-label="总览"></section>
       <section id="catalog" class="panel" aria-label="功能目录" hidden>
         <div class="section-heading"><div><h2>功能与操作入口</h2><p class="muted">指令、权限与启用条件，一处查阅。</p></div><span id="catalog-count" class="badge">正在加载</span></div>
-        <div class="filters"><label class="search-label" for="search">搜寻功能<input id="search" type="search" placeholder="输入功能名称、指令或权限…"></label><label for="category">功能分类<select id="category"><option value="">全部分类</option></select></label></div>
+        <div class="filters"><label class="search-label" for="search">搜寻功能<input id="search" type="search" placeholder="输入功能名称、指令或权限…"></label><label for="category">功能分类<select id="category"><option value="">全部分类</option></select></label><label for="audience">功能类型<select id="audience"><option value="">管理＋互动</option><option value="management">管理功能</option><option value="interaction">互动功能</option></select></label></div>
         <div id="catalog-grid" class="catalog-grid"></div>
       </section>
       <section id="moderation" class="panel" aria-label="风控规则" hidden></section>

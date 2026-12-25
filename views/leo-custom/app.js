@@ -144,13 +144,18 @@ function renderOverview(group) {
 function renderCatalog() {
   const conditions = { spam: "防刷屏开启", words: "违禁词开启", ads: "广告拦截开启", welcome: "入群欢迎开启", verify: "人机验证开启", points: "积分开启", community: "社群查询开启", game: "海龟汤开启", tools: "笔记提醒开启", poll: "投票开启", AI: "已设置可用模型", integration_url: "已设置桥接服务", delta_url: "已设置下载链接", leif_script: "已设置脚本文字", owner_password: "已设置主人密码", AstrBotConfig: "AstrBot 后台设置" };
   const query = $("search").value.trim().toLowerCase(); const category = $("category").value;
-  const filtered = catalog.filter((item) => (!category || item.category === category) && Object.values(item).join(" ").toLowerCase().includes(query));
+  const audience = $("audience").value;
+  const filtered = catalog.filter((item) => (!audience || item.audience === audience) && (!category || item.category === category) && Object.values(item).join(" ").toLowerCase().includes(query));
   $("catalog-count").textContent = `${filtered.length} / ${catalog.length}`;
-  $("edition").textContent = `${catalog.length} 个功能条目`;
+  const management = catalog.filter((item) => item.audience === "management").length;
+  const interaction = catalog.filter((item) => item.audience === "interaction").length;
+  $("edition").textContent = management || interaction ? `管理 ${management} · 互动 ${interaction}` : `${catalog.length} 个功能条目`;
   const nodes = filtered.map((item) => {
     const node = el("article", undefined, "feature-card"); const meta = el("div", undefined, "feature-meta");
     meta.append(el("span", item.category), el("span", `#${String(item.id).padStart(3, "0")}`, "feature-number"));
-    node.append(meta, el("h3", item.name), el("code", item.command), el("p", `${item.permission} · 条件：${conditions[item.condition] || item.condition}`, "muted")); return node;
+    node.append(meta, el("h3", item.name), el("code", item.command), el("p", `${item.permission} · 条件：${conditions[item.condition] || (item.condition === "workbench" ? "扩展工作台开启" : item.condition)}`, "muted"));
+    if (item.description) node.append(el("p", item.description, "muted"));
+    return node;
   });
   $("catalog-grid").replaceChildren(...nodes);
   if (!nodes.length) empty($("catalog-grid"), catalog.length ? "找不到符合条件的功能。" : "尚未从 AstrBot 加载功能目录。");
@@ -304,13 +309,22 @@ function renderWorkbench(group) {
   execute.append(el("p", "操作直接作用于当前选择的群。批量积分、恢复快照和退款等操作会先要求确认。", "muted"));
   const commandForm = form(execute, "执行操作", (data) => operate("workbench", { command: data.get("command"), argument: data.get("argument") || "" }, `在当前群执行「${data.get("command")}」？`));
   const command = field(commandForm.node, "管理命令", "command", "select", workbench.commands[0]?.name || "", { wide: true, choices: workbench.commands.map((item) => item.name) });
+  const commandSearch = field(commandForm.node, "筛选管理命令", "command-search", "search", "", { wide: true, required: false, maxLength: 80 });
   const help = el("p", "", "muted wide"); commandForm.node.append(help);
   const argument = field(commandForm.node, "参数", "argument", "textarea", "", { wide: true, required: false, maxLength: 6000 });
   const updateHelp = () => { const spec = workbench.commands.find((item) => item.name === command.value); help.textContent = spec ? `${spec.description}；用法：/${spec.name} ${spec.usage}` : "请选择操作"; argument.value = ""; };
   command.addEventListener("change", updateHelp); updateHelp(); commandForm.finish();
+  commandSearch.addEventListener("input", () => {
+    const query = commandSearch.value.trim().toLowerCase();
+    const matches = workbench.commands.filter((item) => `${item.name} ${item.description}`.toLowerCase().includes(query));
+    command.replaceChildren(...matches.map((item) => { const option = el("option", item.name); option.value = item.name; return option; }));
+    command.value = matches[0]?.name || "";
+    updateHelp();
+  });
   const inventory = card("工作台数据");
   const labels = { keywords: "自动回复", snapshots: "规则快照", tags: "成员标签", todos: "待办", habits: "习惯", bookmarks: "书签", proposals: "提案", activities: "活动", products: "虚拟奖励", orders: "兑换单", profiles: "公开简介" };
   for (const [name, count] of Object.entries(workbench.counts)) inventory.append(row(labels[name] || name, `${count} 条`));
+  for (const [name, count] of Object.entries(workbench.community || {})) inventory.append(row(name, `${count} 个项目；使用该模块的报告命令查询编号及状态`));
   grid(host, execute, inventory);
   const activities = card("群活动报名"); activities.style.marginTop = "20px";
   for (const item of workbench.activities) activities.append(row(`${item.title} · ${item.id}`, `${item.joined}/${item.capacity} 人 · ${item.closed ? "已截止" : "报名中"}`,
@@ -371,6 +385,7 @@ $("confirm-cancel").addEventListener("click", () => settleConfirmation(false));
 $("confirm-accept").addEventListener("click", () => settleConfirmation(true));
 $("confirm-dialog").addEventListener("cancel", (event) => { event.preventDefault(); settleConfirmation(false); });
 $("category").addEventListener("change", renderCatalog);
+$("audience").addEventListener("change", renderCatalog);
 $("group").addEventListener("change", () => { selected = $("group").value; render(); });
 $("refresh").addEventListener("click", () => { void refresh().catch((error) => note(error?.message || "更新失败。", true)); });
 if (!bridge) {

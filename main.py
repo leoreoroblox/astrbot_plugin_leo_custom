@@ -140,7 +140,7 @@ class LeoCustom(Star):
                 "reminders": [{"id": row["id"], "user": row["user"], "due": row["due"], "text": row["text"]} for row in group["reminders"]],
                 "poll": poll_summary, "game_active": key in self.games,
             })
-        return {"version": "2.1.0", "count": len(CATALOG), "uptime": int(time.time() - self.started), "groups": groups,
+        return {"version": "3.0.0", "count": len(CATALOG), "counts": {audience: sum(row['audience'] == audience for row in CATALOG) for audience in ('management', 'interaction')}, "uptime": int(time.time() - self.started), "groups": groups,
                 "timezone_offset": max(-12, min(14, int(self.cfg("timezone_offset", 8)))),
                 "takeover_only": bool(self.cfg("takeover_only", False)), "sync": self.sync_error or ("Supabase" if self.cloud() else "本机模式"),
                 "services": {"custom_ai": bool(self.cfg("ai_base_url", "")), "integration": bool(self.cfg("integration_url", "")),
@@ -862,7 +862,7 @@ class LeoCustom(Star):
         if cmd in EXT_PUBLIC:
             return await self.extended(event, key, group, uid, cmd, arg, admin), True
         if cmd == "系统状态":
-            return f"Leo Custom 2.1.0 · {len(CATALOG)} 个功能条目\n接管：{group['takeover']['active']}\n维护剩余：{max(0, int(group['maintenance'] - time.time()))} 秒\n同步：{self.sync_error or ('Supabase' if self.cloud() else '本机')}\n功能：" + "、".join(f"{name}={'开' if self.enabled(group, value) else '关'}" for name, value in FEATURES.items()), True
+            return f"Leo Custom 3.0.0 · {len(CATALOG)} 个功能条目\n接管：{group['takeover']['active']}\n维护剩余：{max(0, int(group['maintenance'] - time.time()))} 秒\n同步：{self.sync_error or ('Supabase' if self.cloud() else '本机')}\n功能：" + "、".join(f"{name}={'开' if self.enabled(group, value) else '关'}" for name, value in FEATURES.items()), True
         if cmd == "公告":
             return "\n\n".join(group["announcements"]) or "目前没有公告。", True
         if cmd in ("反馈", "投诉"):
@@ -1171,6 +1171,7 @@ class LeoCustom(Star):
                 "orders": [{"id": ident, "title": row["title"], "cost": row["cost"], "user": row["owner"], "status": row["status"]} for ident, row in data["orders"].items() if row['status'] == '待核销'][:100],
                 "proposals": [{"id": ident, "text": row["text"], "status": row["status"], "votes": len(row['votes'])} for ident, row in data["proposals"].items()],
                 "audit": data["audit"][-30:],
+                "community": {name: len(rows) for name, rows in group.get('community', {}).items()},
                 "commands": [{"name": name, "usage": spec[1], "description": spec[0]} for name, spec in WORKBENCH_ADMIN.items()]}
 
     @staticmethod
@@ -1254,8 +1255,10 @@ class LeoCustom(Star):
                              if not personal or row.get("owner") == uid) or "暂无记录。"
 
         if cmd == "工作台帮助":
-            return "\n".join(f"/{name} {spec[1]}：{spec[0]}" for name, spec in
-                             {**(WORKBENCH_ADMIN if admin else {}), **WORKBENCH_PUBLIC}.items())
+            commands = list({**(WORKBENCH_ADMIN if admin else {}), **WORKBENCH_PUBLIC}.items())
+            pages = math.ceil(len(commands) / 10)
+            page = self.bounded(arg or '1', 1, pages)
+            return f"工作台帮助 {page}/{pages}\n" + "\n".join(f"/{name} {spec[1]}：{spec[0]}" for name, spec in commands[(page-1)*10:page*10])
         if cmd == "管理报告":
             return f"已记录成员 {len(group['members'])} 人；违规 {len(group['violations'])} 次；待发提醒 {len(group['reminders'])} 条\n" + "\n".join(f"{name}：{len(value)}" for name, value in data.items() if isinstance(value, dict))
         if cmd == "操作审计":
@@ -1565,7 +1568,35 @@ class LeoCustom(Star):
 
     def community_command(self, group, uid, cmd, arg, admin):
         """Typed, local community workflows. The caller commits only on success."""
+        if cmd in WORKBENCH_ADMIN and not admin:
+            raise ValueError("需要管理员权限")
         domain, action = COMMUNITY_COMMANDS[cmd]
+        if domain == '_chain':
+            chain = group.get('word_chain')
+            if action == 'start':
+                if chain and not chain['closed']:
+                    raise ValueError("接龙尚未结束")
+                if not re.fullmatch(r'[\u4e00-\u9fff]{2,8}', arg):
+                    raise ValueError("请输入2至8个汉字作为开局词")
+                group['word_chain'] = {'owner': uid, 'closed': False, 'words': [arg], 'users': [uid]}
+                return '接龙已开始，下一个词须以「' + arg[-1] + '」开头；这是文字接龙，不判断词典收录。'
+            if not chain:
+                raise ValueError("请先开局")
+            if action == 'view':
+                return ('已结束：' if chain['closed'] else '进行中：') + ' → '.join(chain['words'])
+            if chain['closed']:
+                raise ValueError("接龙已经结束")
+            if action == 'end':
+                if uid != chain['owner'] and not admin:
+                    raise ValueError("仅开局者或管理员可结束")
+                chain['closed'] = True
+                return f"接龙已结束，共{len(chain['words'])}词，{len(set(chain['users']))}人参与。"
+            if (not re.fullmatch(r'[\u4e00-\u9fff]{2,8}', arg) or arg[0] != chain['words'][-1][-1]
+                    or arg in chain['words'] or len(chain['words']) >= 100):
+                raise ValueError("须首尾相接、不重复、2至8个汉字，每局最多100词")
+            chain['words'].append(arg)
+            chain['users'].append(uid)
+            return '接龙成功，下一个词以「' + arg[-1] + '」开头。'
         spec = COMMUNITY_DOMAINS[domain]
         kind = spec[0]
         root = group.setdefault("community", {})
@@ -1680,6 +1711,8 @@ class LeoCustom(Star):
             raise ValueError("归档项目只读，请先恢复")
         reads = {'roster', 'mine', 'attendance', 'entries', 'results', 'loans', 'myloans', 'queue',
                  'availability', 'question', 'record', 'ranking', 'progress', 'history', 'topics', 'thread', 'answers'}
+        if kind == 'enroll':
+            reads.discard('queue')
         withdrawals = {'leave', 'unqueue', 'withdraw', 'unvote', 'return', 'unreserve', 'goal_leave', 'forum_withdraw', 'unlike'}
         if not admin and row['state'] != 'open' and action not in reads | withdrawals:
             raise ValueError("项目已关闭")
@@ -2140,7 +2173,7 @@ WORKBENCH_ADMIN = {
     "兑换订单": ("查看本群奖励兑换订单及处理状态", ""),
 }
 WORKBENCH_PUBLIC = {
-    "工作台帮助": ("查看可用工作台命令和用法", ""),
+    "工作台帮助": ("分页查看可用工作台命令和用法", "可选页码"),
     "待办添加": ("创建自己的群待办", "内容"),
     "待办列表": ("查看自己的待办与完成状态", ""),
     "待办完成": ("将自己的待办标记为完成", "待办ID"),
@@ -2179,6 +2212,150 @@ WORKBENCH_PUBLIC = {
     "日期间隔": ("计算两个日历日期的天数差", "2026-12-25|2027-01-01"),
     "番茄钟": ("建立重启可恢复的专注提醒", "分钟数，默认25"),
 }
+
+# Operation-level counting: independent stores with typed domain workflows,
+# not aliases or 700 hand-written callbacks. Shared validation stays shared.
+COMMUNITY_DOMAINS = {
+    "社区课程": ("enroll", "课程名额"), "技术讲座": ("enroll", "听众名额"),
+    "志愿排班": ("enroll", "班次人数"), "导师预约": ("enroll", "预约人数"),
+    "摄影征集": ("submission", "作品上限"), "征文比赛": ("submission", "稿件上限"),
+    "图标设计": ("submission", "设计稿上限"), "代码评审": ("submission", "评审稿上限"),
+    "图书借阅": ("loan", "馆藏份数"), "设备借用": ("loan", "设备数量"),
+    "桌游借用": ("loan", "桌游数量"), "工具借用": ("loan", "工具数量"),
+    "常识答题": ("quiz", "题目上限"), "词汇练习": ("quiz", "词条上限"),
+    "算术练习": ("quiz", "题目上限"), "安全问答": ("quiz", "题目上限"),
+    "阅读计划": ("goal", "目标页数"), "运动目标": ("goal", "目标次数"),
+    "学习挑战": ("goal", "目标分钟"),
+    "社区问答": ("forum", "主题上限"), "主题辩论": ("forum", "议题上限"),
+    "经验分享": ("forum", "分享上限"),
+}
+COMMUNITY_COMMON_ADMIN = [
+    ("创建", "create", "建立带说明及数值限制的草稿", "标题|说明|数值"),
+    ("编辑", "edit", "修改项目标题和说明", "编号|标题|说明"),
+    ("发布", "publish", "发布草稿或重新开放已关闭项目", "编号"),
+    ("关闭", "close", "停止新增参与，保留查询和退出入口", "编号"),
+    ("归档", "archive", "隐藏项目并冻结操作；未归还借用禁止归档", "编号"),
+    ("恢复", "restore", "将归档项目恢复至归档前状态", "编号"),
+    ("删除", "delete", "确认删除已归档项目及其关联数据", "编号|确认"),
+    ("报告", "report", "按状态汇总并分页列出含草稿的管理清单", "可选页码"),
+]
+COMMUNITY_COMMON_PUBLIC = [
+    ("目录", "list", "分页浏览本群已发布项目", "可选页码"),
+    ("详情", "detail", "查看说明、限制、参与及收藏数量", "编号"),
+    ("收藏", "favorite", "将项目加入自己的关注集合，重复操作不累加", "编号"),
+    ("取消收藏", "unfavorite", "移除自己对项目的关注", "编号"),
+]
+COMMUNITY_TYPED_ADMIN = {
+    "enroll": [
+        ("名额", "capacity", "调整容量，不可少于现有报名人数", "编号|人数"),
+        ("名单", "roster", "分页查询成员签到和签退记录", "编号|可选页码"),
+        ("移出", "remove", "移除指定成员的报名记录", "编号|成员ID"),
+        ("重置出勤", "reset_attendance", "清除指定成员签到与签退时间", "编号|成员ID")],
+    "submission": [
+        ("入围", "shortlist", "设置作品入围状态", "编号|作品ID|是或否"),
+        ("颁奖", "award", "记录作品评选奖项，不发放现实奖励", "编号|作品ID|奖项"),
+        ("审核", "moderate", "隐藏或显示作品，隐藏作品不能获新票", "编号|作品ID|隐藏或显示"),
+        ("评分", "score", "记录0至100分的管理员评分", "编号|作品ID|分数")],
+    "loan": [
+        ("库存", "stock", "设置总库存，不可少于借出份数", "编号|库存"),
+        ("借出名单", "loans", "分页查看借用人、借出时间和续借次数", "编号|可选页码"),
+        ("确认归还", "reconcile", "管理员核对归还并释放借用名额", "编号|成员ID"),
+        ("报失", "lost", "记录在借物品丢失并扣减总库存", "编号|成员ID")],
+    "quiz": [
+        ("加题", "add_question", "添加题面、精确答案及提示；有人作答后锁定题库", "编号|题面|答案|提示"),
+        ("删题", "remove_question", "移除尚无答题记录试卷的指定题目", "编号|题目ID"),
+        ("答案表", "answers", "管理员分页检查题目、答案和提示", "编号|可选页码"),
+        ("重考", "reset_attempt", "删除指定成员本试卷答题记录以允许重考", "编号|成员ID")],
+    "goal": [
+        ("目标值", "target", "设置本项目共同目标，不改写成员累计值", "编号|目标值"),
+        ("单位", "unit", "设置进度显示单位，例如页、分钟或公里", "编号|单位"),
+        ("重置进度", "reset_progress", "清除指定成员累计值及最近记录", "编号|成员ID"),
+        ("校正进度", "adjust_progress", "校正累计值并清空可撤销记录，防止重复扣减", "编号|成员ID|累计值")],
+    "forum": [
+        ("置顶", "pin", "将指定主题置于列表前端", "编号|主题ID"),
+        ("取消置顶", "unpin", "取消指定主题置顶", "编号|主题ID"),
+        ("移除内容", "remove_post", "移除违规主题或指定回复", "编号|主题ID|可选回复ID"),
+        ("锁帖", "lock", "锁定或解锁主题的成员写入入口", "编号|主题ID|锁定或解锁")],
+}
+COMMUNITY_TYPED_PUBLIC = {
+    "enroll": [
+        ("报名", "join", "按名额报名；有候补时尊重排队次序", "编号"),
+        ("退报", "leave", "取消自己的报名并释放名额", "编号"),
+        ("我的报名", "mine", "查询自己的签到及签退时间", "编号"),
+        ("签到", "checkin", "记录一次出勤时间，重复操作不覆盖", "编号"),
+        ("签退", "checkout", "签到后记录离场时间", "编号"),
+        ("出勤", "attendance", "查看报名、签到、签退和候补的汇总人数", "编号"),
+        ("候补", "queue", "满员后加入候补队列并查询本人位置", "编号"),
+        ("退出候补", "unqueue", "移除自己的候补位置", "编号")],
+    "submission": [
+        ("投稿", "submit", "提交一份纯文本作品或链接，不执行代码或下载内容", "编号|内容"),
+        ("改稿", "replace", "更新自己的稿件并清除该稿原有投票及评审结果", "编号|内容"),
+        ("撤稿", "withdraw", "撤回自己的指定作品", "编号|作品ID"),
+        ("我的稿件", "mine", "查询自己的稿件编号、票数及审核状态", "编号"),
+        ("作品", "entries", "分页浏览通过显示的作品", "编号|可选页码"),
+        ("投票", "vote", "幂等支持他人的可见作品，每人每稿一票", "编号|作品ID"),
+        ("撤票", "unvote", "撤回自己给作品的支持票", "编号|作品ID"),
+        ("结果", "results", "按评分及票数排序查看奖项与入围结果", "编号|可选页码")],
+    "loan": [
+        ("借出", "borrow", "登记本人借用一份物品，遵守库存及预约次序", "编号"),
+        ("归还", "return", "登记本人归还并释放库存，实物交接由管理员核对", "编号"),
+        ("我的借用", "myloans", "查看本人的借用及续借记录", "编号"),
+        ("预约", "reserve", "进入预约队列，每人仅保留一个位置", "编号"),
+        ("取消预约", "unreserve", "从预约队列移除自己", "编号"),
+        ("排队", "queue", "查询预约人数与自己的位置，不公开他人名单", "编号"),
+        ("余量", "availability", "查看总库存、借出与可借数量", "编号"),
+        ("续借", "renew", "无等候预约时更新借用时间，最多三次", "编号")],
+    "quiz": [
+        ("开答", "start", "建立本人的一次答题进度并显示首题", "编号"),
+        ("看题", "question", "查看当前未作答题面，不显示答案", "编号"),
+        ("作答", "answer", "精确比对答案、计分并推进一题", "编号|答案"),
+        ("提示", "hint", "查看当前题提示，使用提示的题目不计分", "编号"),
+        ("跳题", "skip", "将当前题记为跳过并推进", "编号"),
+        ("交卷", "finish", "结束本次答题并将成绩纳入排行", "编号"),
+        ("成绩", "record", "查看本人已答题数、正确数和交卷状态", "编号"),
+        ("排名", "ranking", "按正确数及交卷时间排列已交卷成绩", "编号|可选页码")],
+    "goal": [
+        ("参加", "goal_join", "建立自己的累计进度", "编号"),
+        ("退出", "goal_leave", "移除自己的累计进度与历史", "编号"),
+        ("记录", "log", "增加进度，保留日期与备注，最近100条可查", "编号|增量|备注"),
+        ("撤销", "undo", "撤销自己的最近一次进度增量", "编号"),
+        ("进度", "progress", "计算本人累计值、达成比例及鼓励数", "编号"),
+        ("排行", "ranking", "按累计进度分页显示参与者排行", "编号|可选页码"),
+        ("历史", "history", "分页查看本人最近100条进度记录", "编号|可选页码"),
+        ("鼓励", "cheer", "向其他参与者送出一次幂等鼓励", "编号|成员ID")],
+    "forum": [
+        ("发帖", "post", "创建主题，每人每项目最多10个主题", "编号|标题|内容"),
+        ("回复", "reply", "在未锁定主题下追加回复", "编号|主题ID|内容"),
+        ("改帖", "edit_post", "修改自己主题的正文", "编号|主题ID|内容"),
+        ("撤回", "forum_withdraw", "撤回自己主题或回复", "编号|主题ID|可选回复ID"),
+        ("主题", "topics", "分页浏览主题，置顶内容优先", "编号|可选页码"),
+        ("阅读", "thread", "查看主题正文并分页阅读回复", "编号|主题ID|可选页码"),
+        ("点赞", "like", "幂等点赞一个未锁定主题", "编号|主题ID"),
+        ("取消赞", "unlike", "撤回自己对主题的点赞", "编号|主题ID")],
+}
+COMMUNITY_COMMANDS = {}
+COMMUNITY_META = {}
+for _domain, (_kind, _value_label) in COMMUNITY_DOMAINS.items():
+    for _audience, _target, _specs in (
+        ("management", WORKBENCH_ADMIN, COMMUNITY_COMMON_ADMIN + COMMUNITY_TYPED_ADMIN[_kind]),
+        ("interaction", WORKBENCH_PUBLIC, COMMUNITY_COMMON_PUBLIC + COMMUNITY_TYPED_PUBLIC[_kind]),
+    ):
+        assert len(_specs) == 12
+        for _suffix, _action, _description, _usage in _specs:
+            _command = _domain + _suffix
+            assert _command not in WORKBENCH_ADMIN and _command not in WORKBENCH_PUBLIC
+            _target[_command] = (_description, _usage)
+            COMMUNITY_COMMANDS[_command] = (_domain, _action)
+            COMMUNITY_META[_command] = {"domain": _domain, "kind": _kind, "audience": _audience}
+for _command, _action, _description, _usage in (
+    ("接龙开局", "start", "建立最多100词的汉字首尾接龙", "2至8个汉字"),
+    ("接龙续写", "append", "追加首尾相接且未出现过的词语", "2至8个汉字"),
+    ("接龙查看", "view", "查看本群接龙完整顺序与结束状态", ""),
+    ("接龙结束", "end", "由开局者或管理员结束接龙并统计参与人数", ""),
+):
+    WORKBENCH_PUBLIC[_command] = (_description, _usage)
+    COMMUNITY_COMMANDS[_command] = ('_chain', _action)
+    COMMUNITY_META[_command] = {"domain": "文字接龙", "kind": "chain", "audience": "interaction"}
 FEATURES = {"防刷屏": "spam", "违禁词": "words", "广告拦截": "ads", "入群欢迎": "welcome", "人机验证": "verify", "积分": "points", "社群查询": "community", "AI": "ai", "海龟汤": "game", "笔记提醒": "tools", "投票": "poll", "扩展工作台": "workbench"}
 PUBLIC_SETTINGS = {"spam_window": 10, "spam_limit": 6, "ad_daily_limit": 3,
                    "ad_cooldown": 3600, "mute_seconds": 600, "violation_action": "mute",
@@ -2303,9 +2480,22 @@ for _permission, _commands in (("管理员", WORKBENCH_ADMIN), ("成员", WORKBE
                         "permission": _permission, "condition": "workbench", "description": _description})
 CATALOG.append({"id": len(CATALOG) + 1, "category": "扩展管理", "name": "维护页面实时编辑发布",
                 "command": "管理面板 → 维护编辑器", "permission": "后台授权账号", "condition": "AstrBot WebUI"})
+for _row in CATALOG:
+    _command = _row['command'].lstrip('/').split(' ', 1)[0]
+    _meta = COMMUNITY_META.get(_command)
+    _row['audience'] = (_meta['audience'] if _meta else
+                        'management' if _row['permission'] in ('管理员', '后台授权账号', '自动') else 'interaction')
+    if _meta:
+        _row['category'] = _meta['domain']
+        _row['workflow'] = _meta['kind']
+        _row['description'] = WORKBENCH_ADMIN.get(_command, WORKBENCH_PUBLIC.get(_command))[0]
+        if _meta['domain'] in COMMUNITY_DOMAINS:
+            _row['description'] = _meta['domain'] + '：' + _row['description']
+assert sum(row['audience'] == 'management' for row in CATALOG) == 350
+assert sum(row['audience'] == 'interaction' for row in CATALOG) == 350
 assert len({row['name'] for row in CATALOG}) == len(CATALOG)
 DEFAULT_SOUP = {"question": "一位园丁每天浇空花盆。几周后盆里仍没有植物，他却很高兴。为什么？", "answer": "他在测试修好的自动排水系统；盆是空的，没有积水表示修复成功。", "hint": "他关心的不是植物，而是水去了哪里。"}
-HELP = f"""Leo Custom 2.1 · {len(CATALOG)} 个功能条目
+HELP = f"""Leo Custom 3.0 · {len(CATALOG)} 个功能条目
 /功能目录 1 至 /功能目录 {math.ceil(len(CATALOG) / 10)}：完整用法与权限
 /工作台帮助：活动、商城、待办、习惯、书签、提案与管理工具
 /管理面板：AstrBot 原生插件可视化视图

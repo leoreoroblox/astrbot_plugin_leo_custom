@@ -26,7 +26,7 @@ function group(key) { return { key, flags: { AI: true }, takeover: { active: fal
   workbench: { counts: { keywords: 0, products: 1 }, keywords: {}, activities: [], products: [{ id: "product", title: "徽章", cost: 10, stock: 2 }], orders: [{ id: "order", title: "徽章", cost: 10, user: "fixture-member", status: "待核销" }], proposals: [], commands: [{ name: "关键词添加", description: "添加精确匹配回复", usage: "触发词|回复" }, { name: "活动创建", description: "创建活动", usage: "标题|人数" }] },
   settings: { spam_window: 10, spam_limit: 6, ad_daily_limit: 3, ad_cooldown: 3600, mute_seconds: 600, violation_action: "mute", blocked_words: [], allowed_domains: [], welcome_text: "Welcome {user}" },
   activity: [], announcements: [], rules: "", pending: [], ads: [], violations: [], feedback: [], leaderboard: [], reminders: [], poll: null, game_active: false }; }
-async function setup({ native = true, denied = false } = {}) {
+async function setup({ native = true, denied = false, realCatalog = false } = {}) {
   const ids = {};
   const root = new Element("html");
   const html = fs.readFileSync(path.join(__dirname, "../views/leo-custom/index.html"), "utf8");
@@ -36,7 +36,7 @@ async function setup({ native = true, denied = false } = {}) {
   const document = { documentElement: root, createElement: (tag) => new Element(tag), getElementById: (id) => ids[id], querySelectorAll: (query) => walk(root).filter((node) => query === ".panel" ? node.className.split(" ").includes("panel") : query === "[data-tab]" ? node.dataset.tab : query === "[data-mutates]" ? node.dataset.mutates : query === "[data-countdown]" ? node.dataset.countdown : false) };
   const snapshot = { groups: [group("aiocqhttp:fixture-bot:fixture-a"), group("aiocqhttp:fixture-bot:fixture-b")], sync: "local", uptime: 60, services: {}, audit: [], timezone_offset: 8 };
   const posts = [];
-  const features = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, category: i < 50 ? "管理" : "互动", name: `功能 ${i + 1}`, command: `/test${i + 1}`, permission: "成员", condition: "本机" }));
+  const features = realCatalog ? JSON.parse(fs.readFileSync(path.join(__dirname, '../feature_manifest.json'), 'utf8')) : Array.from({ length: 100 }, (_, i) => ({ id: i + 1, category: i < 50 ? "管理" : "互动", name: `功能 ${i + 1}`, command: `/test${i + 1}`, permission: "成员", condition: "本机" }));
   const bridge = { ready: async () => ({}), t: (_, fallback) => fallback, onContext: () => () => {}, apiGet: async (endpoint) => {
     if (endpoint === "catalog") return { features: structuredClone(features), count: 100 };
     if (denied) throw new Error("dashboard_users 尚未授权");
@@ -166,4 +166,38 @@ test("untrusted announcement content remains text", async () => {
   assert.match(app.ids.members.textContent, /<img src=x/);
   const scriptElements = (node) => [node, ...node.children.flatMap(scriptElements)].filter((item) => item.tagName === "IMG");
   assert.equal(scriptElements(app.ids.members).length, 0);
+});
+
+test("real 700-entry manifest filters into 350 management and 350 interaction operations", async () => {
+  const app = await setup({ realCatalog: true });
+  assert.equal(app.ids['catalog-grid'].children.length, 700);
+  assert.match(app.ids.edition.textContent, /管理 350 · 互动 350/);
+  for (const audience of ['management', 'interaction']) {
+    app.ids.audience.value = audience;
+    await app.ids.audience.fire('change');
+    assert.equal(app.ids['catalog-grid'].children.length, 350);
+  }
+  app.ids.category.value = '设备借用';
+  await app.ids.category.fire('change');
+  assert.equal(app.ids['catalog-grid'].children.length, 12);
+  assert.match(app.ids['catalog-grid'].textContent, /遵守库存及预约次序/);
+});
+
+test("workbench command search filters options and resets stale arguments", async () => {
+  const app = await setup();
+  const nodes = app.walk(app.ids.workbench);
+  const search = nodes.find((node) => node.name === 'command-search');
+  const command = nodes.find((node) => node.name === 'command');
+  const argument = nodes.find((node) => node.name === 'argument');
+  argument.value = 'stale';
+  search.value = '活动';
+  await search.fire('input');
+  assert.equal(command.children.length, 1);
+  assert.equal(command.value, '活动创建');
+  assert.equal(argument.value, '');
+  search.value = '没有这个命令';
+  await search.fire('input');
+  assert.equal(command.children.length, 0);
+  assert.equal(command.value, '');
+  assert.equal(app.posts.length, 0);
 });

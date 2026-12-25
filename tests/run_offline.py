@@ -6,6 +6,8 @@ import sys
 import traceback
 
 from test_plugin import PluginTests
+from test_community import CommunityTests
+import unittest
 
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -35,4 +37,6 @@ for name in sorted(dir(PluginTests)):
             coroutine.close()
         case.tearDown()
 print(f"Passed {count}; failed {failures}")
+community = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(CommunityTests))
+failures += len(community.failures) + len(community.errors)
 sys.exit(1 if failures else 0)

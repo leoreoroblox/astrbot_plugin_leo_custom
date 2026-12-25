@@ -88,6 +88,36 @@ class Event:
 
 
 class PluginTests(unittest.IsolatedAsyncioTestCase):
+    async def test_community_routes_obey_maintenance_takeover_and_workbench_toggle(self):
+        self.config['spam_limit'] = 1000
+        reply, consumed = await self.run_command('/社区课程创建 课程|说明|2', admin=True)
+        self.assertTrue(consumed)
+        group = self.plugin.group(self.key)
+        ident = next(iter(group['community']['社区课程']))
+        await self.run_command('/社区课程发布 ' + ident, admin=True)
+        group['maintenance'] = MAIN.time.time() + 100
+        self.assertIn('维护', (await self.run_command('/社区课程报名 ' + ident))[0])
+        self.assertFalse(group['community']['社区课程'][ident]['people'])
+        group['maintenance'] = 0
+        await self.run_command('关闭 扩展工作台', admin=True)
+        self.assertIn('关闭', (await self.run_command('/社区课程报名 ' + ident))[0])
+        await self.run_command('开启 扩展工作台', admin=True)
+        self.assertIn('完成', (await self.run_command('/社区课程报名 ' + ident))[0])
+        self.config['takeover_only'] = True
+        self.assertEqual(await self.run_command('/社区课程退报 ' + ident), (None, False))
+
+    async def test_community_web_operations_keep_answers_in_admin_results(self):
+        self.config['dashboard_users'] = ['operator']
+        group = self.plugin.group(self.key)
+        await self.plugin.dashboard_operate({'group': self.key, 'op': 'workbench', 'command': '安全问答创建',
+                                             'argument': '安全测验|说明|2'}, 'operator')
+        ident = next(iter(group['community']['安全问答']))
+        await self.plugin.dashboard_operate({'group': self.key, 'op': 'workbench', 'command': '安全问答加题',
+                                             'argument': ident + '|问题|ANSWER-FIXTURE-ONLY|提示'}, 'operator')
+        self.assertNotIn('ANSWER-FIXTURE-ONLY', json.dumps(self.plugin.dashboard_snapshot()))
+        self.assertNotIn('ANSWER-FIXTURE-ONLY', json.dumps(MAIN.CATALOG))
+        self.assertEqual(group['workbench']['audit'][-1]['actor'], 'web:operator')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
         STAR_TOOLS.get_data_dir = lambda name: Path(self.tmp.name)

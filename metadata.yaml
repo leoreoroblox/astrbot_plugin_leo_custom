@@ -1,0 +1,11 @@
+name: astrbot_plugin_leo_custom
+display_name: Leo Custom 社群管理
+desc: QQ群管理、风控、社区互动、活动报名与积分商城，含维护页面编辑器和管理工作台
+version: v2.1.0
+author: Leo Studio
+repo: ""
+astrbot_version: ">=4.30.5"
+views:
+  - name: leo-custom
+    title: Leo 社群管理台
+    description: 群组风控、维护编辑发布、活动、积分商城与管理员工作台

@@ -1,0 +1,29 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+data/
+state.json
+state.tmp
+takeover_bridge.json
+takeover_bridge.tmp
+*.log
+*.key
+*.pem
+.pytest_cache/
+
+# Local QQ API reference documents; never publish with the plugin.
+qq api/
+管理員面板UI設計參考圖/
+
+# Reference screenshots are local only.
+螢幕擷取畫面 2026-12-25 153200.png
+螢幕擷取畫面 2026-12-25 153831.png
+螢幕擷取畫面 2026-12-25 153827.png

@@ -136,6 +136,30 @@ test("a real feature switch posts the selected group and reloads server state", 
   await app.ids.group.fire("change");
   assert.equal(app.hooks.current().flags.AI, true);
 });
+test("QQ 官方群组选单归一化并去重，操作保留原始会话键", async () => {
+  const app = await setup();
+  const first = "qq_official:qq_official:9DF7A2530B";
+  const second = "qq_official:33E4B813B0E:9DF7A2530B";
+  const other = "qq_official:85F6AE28F0AE";
+  const differentTail = "qq_official:qq_official:9DF7A2530C";
+  const onebot = "aiocqhttp:fixture-bot:fixture-a";
+  app.snapshot.groups = [group(second), group(first), group(other), group(differentTail), group(onebot)];
+  await app.hooks.refresh();
+  assert.deepEqual(app.ids.group.children.map((option) => option.textContent), [
+    "qq_official:9DF7A2530B", "qq_official:85F6AE28F0AE", "qq_official:9DF7A2530C", onebot,
+  ]);
+  assert.deepEqual(app.ids.group.children.map((option) => option.value), [second, other, differentTail, onebot]);
+  assert.match(app.ids.metrics.textContent, /已识别群组4/);
+  app.ids.group.value = second;
+  await app.ids.group.fire("change");
+  app.snapshot.groups = [app.snapshot.groups[1], app.snapshot.groups[0], ...app.snapshot.groups.slice(2)];
+  await app.hooks.refresh();
+  assert.equal(app.ids.group.children[0].value, second);
+  assert.equal(app.hooks.current().key, second);
+  await app.hooks.operate("feature", { name: "AI", enabled: false });
+  assert.equal(app.posts[0].group, second);
+  assert.equal(app.snapshot.groups.length, 5);
+});
 test("destructive actions require the in-page dialog and cancel sends nothing", async () => {
   const app = await setup();
   const canceled = app.hooks.operate("poll_close", {}, "Confirm?");

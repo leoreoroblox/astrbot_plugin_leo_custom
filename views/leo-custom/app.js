@@ -4,6 +4,7 @@ const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 let snapshot = null;
 let catalog = [];
 let selected = "";
+let menuGroups = [];
 let busy = false;
 let refreshing = false;
 let confirming = false;
@@ -20,6 +21,11 @@ function note(message, error = false) {
   $("notice").classList.toggle("error", error);
 }
 function current() { return snapshot?.groups.find((group) => group.key === selected); }
+function groupLabel(key) {
+  const parts = key.split(":");
+  const tail = parts.at(-1);
+  return parts[0] === "qq_official" && /^[0-9a-f]{8,}$/i.test(tail) ? `qq_official:${tail.toUpperCase()}` : key;
+}
 function empty(host, message = "尚无资料。") { host.append(el("p", message, "empty")); }
 function button(label, callback, className = "", mutation = true) {
   const node = el("button", label, className);
@@ -104,7 +110,7 @@ function renderMetrics() {
   const today = group?.activity.at(-1);
   const records = [
     ["功能目录条目", catalog.length || "—", "按实际路由及自动处理统计"],
-    ["已识别群组", snapshot ? snapshot.groups.length : "—", "先在群内执行 /leo"],
+    ["已识别群组", snapshot ? menuGroups.length : "—", "先在群内执行 /leo"],
     ["本群今日消息", !group ? "—" : today?.date === new Date(Date.now() + (snapshot?.timezone_offset ?? 8) * 3600000).toISOString().slice(0, 10) ? today.messages : "0", "由本插件收到的消息计算"],
     ["同步模式", snapshot?.sync || "—", snapshot ? `本次已运行 ${Math.floor(snapshot.uptime / 60)} 分钟` : "尚未加载实例资料"],
   ];
@@ -362,12 +368,18 @@ async function refresh() {
     }
     if (results[1].status === "fulfilled") {
       snapshot = results[1].value;
-      if (!snapshot.groups.some((group) => group.key === selected)) selected = snapshot.groups[0]?.key || "";
-      $("group").replaceChildren(...snapshot.groups.map((group) => { const option = el("option", group.key); option.value = group.key; return option; })); $("group").value = selected;
+      const unique = new Map();
+      for (const group of snapshot.groups) {
+        const label = groupLabel(group.key);
+        if (!unique.has(label) || group.key === selected) unique.set(label, group.key);
+      }
+      menuGroups = [...unique].map(([label, key]) => ({ label, key }));
+      if (!menuGroups.some((group) => group.key === selected)) selected = menuGroups[0]?.key || "";
+      $("group").replaceChildren(...menuGroups.map((group) => { const option = el("option", group.label); option.value = group.key; return option; })); $("group").value = selected;
       $("connection").textContent = "已连接至 AstrBot";
       note(snapshot.takeover_only ? "目前为仅接管模式，其余管理操作已停用。" : "资料已更新。管理操作会直接保存到目前实例。");
     } else {
-      snapshot = null; selected = "";
+      snapshot = null; selected = ""; menuGroups = [];
       const option = el("option", "无可用群组资料"); option.value = ""; $("group").replaceChildren(option);
       $("connection").textContent = "群组资料未加载";
       note(results[1].reason?.message || "无法加载群组，请确认后台账号授权及插件状态。", true);

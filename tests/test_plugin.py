@@ -141,6 +141,32 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("管理员", reply)
         self.plugin.action.assert_not_called()
 
+    async def test_onebot_role_does_not_grant_other_platform_permissions(self):
+        event = Event()
+        event.message_obj.raw_message = {"sender": {"role": "admin"}}
+        self.assertTrue(self.plugin.admin(event))
+        event.get_platform_name = lambda: "other"
+        self.assertFalse(self.plugin.admin(event))
+        reply, consumed = await self.plugin.handle(event, self.key, event.uid, "/公告清除", False)
+        self.assertTrue(consumed)
+        self.assertIn("管理员权限", reply)
+        event.get_platform_name = lambda: "aiocqhttp"
+        event.message_obj.raw_message = {"sender": None}
+        self.assertFalse(self.plugin.admin(event))
+
+    async def test_invalid_admin_command_and_reload_return_specific_errors(self):
+        self.assertIn("用法", (await self.run_command("禁", admin=True))[0])
+        self.assertIn("用法", (await self.run_command("/维护 错误", admin=True))[0])
+        config_path = Path(self.tmp.name) / "config.json"
+        config_path.write_text("{", encoding="utf-8")
+        config = type("测试设置", (dict,), {})(self.config)
+        config.config_path = config_path
+        self.plugin.config = config
+        reply, consumed = await self.run_command("/重载设置", admin=True)
+        self.assertTrue(consumed)
+        self.assertIn("设置档读取失败", reply)
+        self.assertEqual(config["spam_limit"], self.config["spam_limit"])
+
     async def test_checkin_at_most_once_per_day_and_persists(self):
         await self.run_command("/签到")
         await self.run_command("/签到")

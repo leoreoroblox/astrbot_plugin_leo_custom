@@ -379,12 +379,15 @@ class LeoCustom(Star):
     def admin(self, event):
         if self.owner(event):
             return True
+        if event.get_platform_name() != "aiocqhttp":
+            return False
         raw = getattr(event, "message_obj", None)
         raw = getattr(raw, "raw_message", {})
         if hasattr(raw, "to_dict"):
             raw = raw.to_dict()
         if isinstance(raw, dict):
-            return raw.get("sender", {}).get("role") in ("admin", "owner")
+            sender = raw.get("sender")
+            return isinstance(sender, dict) and sender.get("role") in ("admin", "owner")
         return False
 
     async def request(self, method, url, *, headers=None, body=None):
@@ -748,10 +751,16 @@ class LeoCustom(Star):
                         return "功能名称：" + "、".join(FEATURES), True
                     self.set_flag(key, group, feature, cmd == "开启")
                     return f"{arg}已{cmd}。", True
-                target = "" if "全体" in cmd else self.target(event, arg)
+                try:
+                    target = "" if "全体" in cmd else self.target(event, arg)
+                except ValueError:
+                    return f"用法：{cmd} @人" + (" 10m" if cmd == "禁" else ""), True
                 seconds = 0
                 if cmd == "禁":
-                    seconds = self.duration(arg.split()[-1])
+                    try:
+                        seconds = self.duration(arg.split()[-1])
+                    except (ValueError, IndexError):
+                        return "用法：禁 @人 10m。", True
                     if not 1 <= seconds <= 2592000:
                         return "禁言时间必须介于 1 秒至 30 天。", True
                 action = {"全体禁言": "all_on", "解除全体禁言": "all_off", "禁": "mute", "解": "mute", "踢": "kick", "踢黑": "blacklist"}[cmd]
@@ -764,7 +773,10 @@ class LeoCustom(Star):
                         raise ValueError("正数时间")
                     end = time.time() + seconds
                 except ValueError:
-                    stamp = dt.datetime.fromisoformat(arg)
+                    try:
+                        stamp = dt.datetime.fromisoformat(arg)
+                    except ValueError:
+                        return "用法：/维护 30m 或 /维护 2027-01-01T03:00:00+08:00。", True
                     if stamp.tzinfo is None:
                         stamp = stamp.replace(tzinfo=dt.timezone(dt.timedelta(hours=int(self.cfg("timezone_offset", 8)))))
                     end = stamp.timestamp()
@@ -788,7 +800,10 @@ class LeoCustom(Star):
                 config_path = getattr(self.config, "config_path", None)
                 if not config_path:
                     return "此 AstrBot 版本未提供设置路径，请在后台重载插件。", True
-                fresh = self._read(Path(config_path), {})
+                try:
+                    fresh = self._read(Path(config_path), {})
+                except RuntimeError:
+                    return "设置档读取失败，请检查设置档并在后台重载插件。", True
                 if not fresh:
                     return "设置档为空，请在后台保存设置并重载插件。", True
                 self.config.update(fresh)

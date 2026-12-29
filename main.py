@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 import aiohttp
 from astrbot.api import AstrBotConfig
 from astrbot.api.event import AstrMessageEvent, filter
+import astrbot.api.message_components as Comp
 from astrbot.api.star import Context, Star, StarTools, register
 
 LOG = logging.getLogger(__name__)
@@ -643,11 +644,39 @@ class LeoCustom(Star):
             if consumed:
                 event.stop_event()
             if reply:
-                yield event.plain_result(reply)
+                yield event.chain_result(reply) if isinstance(reply, list) else event.plain_result(reply)
         except Exception as exc:
             event.stop_event()
             LOG.warning("Leo request failed: %s", type(exc).__name__)
             yield event.plain_result("处理失败，请检查后台设置、服务连接或机器人权限。")
+
+    def violation_reply(self, event, uid, violation, suffix):
+        message = f"：{violation}。{suffix}"
+        if event.get_platform_name().startswith(("qq_official", "qqofficial")):
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", uid):
+                return f"<@{uid}>{message}"
+        elif uid.lower() not in ("none", "null") and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", uid):
+            return [Comp.At(qq=uid), Comp.Plain(message)]
+        return f"该成员{message}"
+
+    def cooperation_command(self, text):
+        clean = re.sub(r"^(?:<@!?[A-Za-z0-9_:-]+>|@Leo\s*studio(?:-[^\s/]+)?)\s*", "", text.strip(), flags=re.I)
+        clean = re.sub(r"^/\s+", "/", clean)
+        return clean if re.fullmatch(r"/?(?:合作|合作专区|合作群|友情链接|合作列表|合作脚本\s*1)", clean) else ""
+
+    def cooperation_reply(self, command):
+        if re.fullmatch(r"/?合作脚本\s*1", command):
+            return "🤝 合作专属脚本 · 黑白脚本\n点击代码块右上角复制：\n```lua\nloadstring(game:HttpGet('https://raw.githubusercontent.com/tfcygvunbind/Apple/main/黑白脚本加载器'))()\n```"
+        return ("🤝 【Leo Studio 官方与合作推广专区】\n"
+                "📢 官方与合作交流群列表：\n"
+                "1. Leo studio 机器人交流群1️⃣群：793910823（官方主群）\n"
+                "2. Leo studio 机器人交流群2️⃣群：1074603704（官方二群）\n"
+                "3. 黑白脚本交流群（代开）：1134199780（合作群）\n"
+                "4. 凌脚本2️⃣群：303780988（凌脚本交流群）\n"
+                "5. YOU Unlock：1137213814\n"
+                "📜 合作作者专属脚本：\n"
+                "1. 黑白脚本（发送 /合作脚本 1 提取）\n"
+                "💡 想要免费申请广告位/合作入驻，请联系群主 QQ：2031480494")
 
     async def handle(self, event, key, uid, text, private):
         # Owner binding is private-only and never echoes the password.
@@ -696,11 +725,12 @@ class LeoCustom(Star):
         group = self.group(key)
         group["umo"] = event.unified_msg_origin
         admin = self.admin(event)
+        cooperation_cmd = self.cooperation_command(text)
         cmd = text.lstrip("/").split(maxsplit=1)[0] if text else ""
         arg = text.lstrip("/").partition(" ")[2].strip()
         cmd = {"忍者": "Delta", "delta": "Delta", "roblox": "Roblox", "leif": "Leif"}.get(cmd, cmd)
         takeover_commands = {"紧急接管", "解除接管", "接管状态", "同步接管", "leo"}
-        if self.cfg("takeover_only", False) and cmd not in takeover_commands:
+        if self.cfg("takeover_only", False) and cmd not in takeover_commands and not cooperation_cmd:
             return None, False
         self.traffic(group, uid)
         if text.startswith("/Junkie重设"):
@@ -735,7 +765,10 @@ class LeoCustom(Star):
         if cmd == "跳过验证" and text.startswith("/"):
             if not admin:
                 return "需要管理员权限。", True
-            target = self.target(event, arg)
+            try:
+                target = self.target(event, arg)
+            except ValueError:
+                return "用法：/跳过验证 @人 或 /跳过验证 使用者ID。", True
             self.verify.pop((key, target), None)
             return f"已跳过 {target} 的验证。", True
 
@@ -757,6 +790,8 @@ class LeoCustom(Star):
                     return f"用法：{cmd} @人" + (" 10m" if cmd == "禁" else ""), True
                 seconds = 0
                 if cmd == "禁":
+                    if len(arg.split()) == 1 and arg.strip().lstrip("@") == target and not any(component.__class__.__name__ == "At" for component in event.get_messages()):
+                        return "用法：禁 @人 10m。", True
                     try:
                         seconds = self.duration(arg.split()[-1])
                     except (ValueError, IndexError):
@@ -778,7 +813,8 @@ class LeoCustom(Star):
                     except ValueError:
                         return "用法：/维护 30m 或 /维护 2027-01-01T03:00:00+08:00。", True
                     if stamp.tzinfo is None:
-                        stamp = stamp.replace(tzinfo=dt.timezone(dt.timedelta(hours=int(self.cfg("timezone_offset", 8)))))
+                        offset = max(-12, min(14, int(self.cfg("timezone_offset", 8))))
+                        stamp = stamp.replace(tzinfo=dt.timezone(dt.timedelta(hours=offset)))
                     end = stamp.timestamp()
                 if end <= time.time():
                     return "请指定未来时间。", True
@@ -862,7 +898,10 @@ class LeoCustom(Star):
                 if self.limited((key, uid, "warning"), 15):
                     return None, True
                 suffix = "" if recalled and punished else "（部分群管操作未执行，请检查平台与权限）"
-                return f"{uid}：{violation}。{suffix}", True
+                return self.violation_reply(event, uid, violation, suffix), True
+
+        if cooperation_cmd:
+            return self.cooperation_reply(cooperation_cmd), True
 
         if not text.startswith("/"):
             keywords = (group.get("workbench", {}).get("keywords", {})

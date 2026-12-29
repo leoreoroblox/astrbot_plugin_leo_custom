@@ -1,6 +1,6 @@
 /* Native AstrBot view. Bridge is injected by the host; no credential storage. */
 const $ = (id) => document.getElementById(id);
-const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
+let bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 let snapshot = null;
 let catalog = [];
 let selected = "";
@@ -24,7 +24,7 @@ function current() { return snapshot?.groups.find((group) => group.key === selec
 function groupLabel(key) {
   const parts = key.split(":");
   const tail = parts.at(-1);
-  return parts[0] === "qq_official" && /^[0-9a-f]{8,}$/i.test(tail) ? `qq_official:${tail.toUpperCase()}` : key;
+  return parts[0] === "qq_official" && parts.length >= 2 && parts.length <= 3 && /^[0-9a-f]{8,}$/i.test(tail) ? `qq_official:${tail.toUpperCase()}` : key;
 }
 function empty(host, message = "尚无资料。") { host.append(el("p", message, "empty")); }
 function button(label, callback, className = "", mutation = true) {
@@ -360,13 +360,17 @@ async function refresh() {
   refreshing = true; disabledState();
   try {
     const results = await Promise.allSettled([bridge.apiGet("catalog"), bridge.apiGet("state")]);
-    if (results[0].status === "fulfilled") {
+    const catalogLoaded = results[0].status === "fulfilled" && Array.isArray(results[0].value?.features);
+    if (catalogLoaded) {
       catalog = results[0].value.features;
       const filter = $("category"); const existing = filter.value;
       const all = el("option", "全部分类"); all.value = "";
       filter.replaceChildren(all, ...[...new Set(catalog.map((item) => item.category))].map((name) => { const option = el("option", name); option.value = name; return option; })); filter.value = existing;
+    } else {
+      catalog = [];
+      const all = el("option", "全部分类"); all.value = ""; $("category").replaceChildren(all);
     }
-    if (results[1].status === "fulfilled") {
+    if (results[1].status === "fulfilled" && Array.isArray(results[1].value?.groups)) {
       snapshot = results[1].value;
       const unique = new Map();
       for (const group of snapshot.groups) {
@@ -377,12 +381,12 @@ async function refresh() {
       if (!menuGroups.some((group) => group.key === selected)) selected = menuGroups[0]?.key || "";
       $("group").replaceChildren(...menuGroups.map((group) => { const option = el("option", group.label); option.value = group.key; return option; })); $("group").value = selected;
       $("connection").textContent = "已连接至 AstrBot";
-      note(snapshot.takeover_only ? "目前为仅接管模式，其余管理操作已停用。" : "资料已更新。管理操作会直接保存到目前实例。");
+      note(catalogLoaded ? (snapshot.takeover_only ? "目前为仅接管模式，其余管理操作已停用。" : "资料已更新。管理操作会直接保存到目前实例。") : "群组资料已更新；功能目录暂时无法加载，请点击更新资料重试。", !catalogLoaded);
     } else {
       snapshot = null; selected = ""; menuGroups = [];
       const option = el("option", "无可用群组资料"); option.value = ""; $("group").replaceChildren(option);
       $("connection").textContent = "群组资料未加载";
-      note(results[1].reason?.message || "无法加载群组，请确认后台账号授权及插件状态。", true);
+      note(results[1].status === "fulfilled" ? "群组资料格式不正确，请更新资料重试。" : results[1].reason?.message || "无法加载群组，请确认后台账号授权及插件状态。", true);
     }
     $("updated").textContent = `上次查询 ${new Date().toLocaleTimeString("zh-CN")}`;
     render();
@@ -400,15 +404,28 @@ $("category").addEventListener("change", renderCatalog);
 $("audience").addEventListener("change", renderCatalog);
 $("group").addEventListener("change", () => { selected = $("group").value; render(); });
 $("refresh").addEventListener("click", () => { void refresh().catch((error) => note(error?.message || "更新失败。", true)); });
-if (!bridge) {
-  $("connection").textContent = "请由 AstrBot 开启";
-  note("请从 AstrBot v4.30.5 后台的「插件可视化视图」开启本页。直接开启 HTML 不会加载群资料，也不会模拟操作成功。", true); render();
-} else {
+async function connect() {
   try {
     await bridge.ready();
     const setTitle = () => { document.title = bridge.t("views.leo-custom.title", "Leo 社群管理台"); };
     setTitle(); bridge.onContext(setTitle);
     await refresh();
   } catch (error) { note(error?.message || "无法建立 AstrBot Bridge 连接。", true); render(); }
+}
+if (!bridge) {
+  $("connection").textContent = "请由 AstrBot 开启";
+  note("请从 AstrBot v4.30.5 后台的「插件可视化视图」开启本页。直接开启 HTML 不会加载群资料，也不会模拟操作成功。", true); render();
+  if (typeof globalThis.setInterval === "function") {
+    let attempts = 0;
+    const timer = globalThis.setInterval(() => {
+      bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
+      if (bridge || ++attempts >= 50) {
+        globalThis.clearInterval(timer);
+        if (bridge) void connect();
+      }
+    }, 100);
+  }
+} else {
+  await connect();
 }
 if (typeof globalThis.setInterval === "function") globalThis.setInterval(updateCountdowns, 1000);

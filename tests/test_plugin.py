@@ -12,6 +12,20 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class At:
+    def __init__(self, qq):
+        self.qq = qq
+
+
+class Plain:
+    def __init__(self, text):
+        self.text = text
+
+
+def reply_text(reply):
+    return reply if isinstance(reply, str) else "".join(part.text for part in reply if isinstance(part, Plain))
+
+
 def load_plugin():
     def decorator(*args, **kwargs):
         return lambda target: target
@@ -22,10 +36,12 @@ def load_plugin():
 
     modules = {
         name: types.ModuleType(name)
-        for name in ("astrbot", "astrbot.api", "astrbot.api.event", "astrbot.api.star", "aiohttp")
+        for name in ("astrbot", "astrbot.api", "astrbot.api.event", "astrbot.api.message_components", "astrbot.api.star", "aiohttp")
     }
     modules["astrbot.api"].AstrBotConfig = dict
     modules["astrbot.api.event"].AstrMessageEvent = object
+    modules["astrbot.api.message_components"].At = At
+    modules["astrbot.api.message_components"].Plain = Plain
     modules["astrbot.api.event"].filter = types.SimpleNamespace(
         on_astrbot_loaded=decorator, event_message_type=decorator,
         EventMessageType=types.SimpleNamespace(ALL="all"),
@@ -85,6 +101,9 @@ class Event:
 
     def plain_result(self, text):
         return text
+
+    def chain_result(self, chain):
+        return chain
 
 
 class PluginTests(unittest.IsolatedAsyncioTestCase):
@@ -156,7 +175,16 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_admin_command_and_reload_return_specific_errors(self):
         self.assertIn("用法", (await self.run_command("禁", admin=True))[0])
+        self.assertIn("用法", (await self.run_command("禁 42", admin=True))[0])
+        self.plugin.action.assert_not_called()
+        event = Event(admin=True)
+        event.get_messages = lambda: [type("At", (), {"qq": "42"})()]
+        self.assertIn("操作完成", (await self.plugin.handle(event, self.key, event.uid, "禁 42", False))[0])
+        self.plugin.action.assert_awaited_once_with(event, "mute", "42", 42)
         self.assertIn("用法", (await self.run_command("/维护 错误", admin=True))[0])
+        self.assertIn("用法", (await self.run_command("/跳过验证", admin=True))[0])
+        self.config["timezone_offset"] = 99
+        self.assertIn("维护开始", (await self.run_command("/维护 2099-01-01T03:00:00", admin=True))[0])
         config_path = Path(self.tmp.name) / "config.json"
         config_path.write_text("{", encoding="utf-8")
         config = type("测试设置", (dict,), {})(self.config)
@@ -181,19 +209,70 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(consumed)
         reply, consumed = await self.run_command("https://example.com")
         self.assertTrue(consumed)
-        self.assertIn("额度", reply)
+        self.assertIn("额度", reply_text(reply))
+
+    async def test_cooperation_mention_alias_and_takeover(self):
+        self.config["spam_limit"] = 1000
+        for command in ("/合作", "合作", "@Leo studio-全能型机器人 /合作", "<@99> / 合作"):
+            reply, consumed = await self.run_command(command, admin=True)
+            self.assertTrue(consumed)
+            self.assertIn("合作推广专区", reply)
+            self.assertNotIn("机器人管理中心", reply)
+        self.config["takeover_only"] = True
+        reply, consumed = await self.run_command("/合作")
+        self.assertTrue(consumed)
+        self.assertIn("合作推广专区", reply)
+        reply, consumed = await self.run_command("/合作脚本 1")
+        self.assertTrue(consumed)
+        self.assertIn("黑白脚本", reply)
+
+    async def test_qq_official_violation_mentions_only_valid_openid(self):
+        self.config["spam_limit"] = 1000
+        self.plugin.action.return_value = False
+        openid = "A" * 32
+        event = Event(uid=openid, text="https://example.com")
+        event.get_platform_name = lambda: "qq_official"
+        replies = [reply async for reply in self.plugin.dispatch(event)]
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0].startswith(f"<@{openid}>：未获准宣传。"))
+        self.assertIn("部分群管操作未执行，请检查平台与权限", replies[0])
+
+        bad_id = "B" * 32 + ":异常尾码"
+        event = Event(uid=bad_id, text="https://example.com")
+        event.get_platform_name = lambda: "qq_official"
+        replies = [reply async for reply in self.plugin.dispatch(event)]
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0].startswith("该成员：未获准宣传。"))
+        self.assertNotIn("B" * 32, replies[0])
+        self.assertIn("部分群管操作未执行，请检查平台与权限", replies[0])
+
+    async def test_other_platform_violation_uses_at_component(self):
+        self.config["spam_limit"] = 1000
+        event = Event(uid="42", text="https://example.com")
+        event.get_platform_name = lambda: "other"
+        replies = [reply async for reply in self.plugin.dispatch(event)]
+        self.assertEqual(len(replies), 1)
+        self.assertIsInstance(replies[0][0], At)
+        self.assertEqual(replies[0][0].qq, "42")
+        self.assertIsInstance(replies[0][1], Plain)
+        self.assertEqual(replies[0][1].text, "：未获准宣传。")
+
+        event = Event(uid="<无效>", text="https://example.com")
+        event.get_platform_name = lambda: "other"
+        replies = [reply async for reply in self.plugin.dispatch(event)]
+        self.assertEqual(replies, ["该成员：未获准宣传。"])
 
     async def test_spam_and_words_block(self):
         self.config["spam_limit"] = 1
         await self.run_command("hello")
         reply, consumed = await self.run_command("hello")
         self.assertTrue(consumed)
-        self.assertIn("过快", reply)
+        self.assertIn("过快", reply_text(reply))
         self.plugin.cooldowns.clear()
         self.config["blocked_words"] = ["forbidden"]
         reply, consumed = await self.run_command("forbidden")
         self.assertTrue(consumed)
-        self.assertIn("违禁词", reply)
+        self.assertIn("违禁词", reply_text(reply))
 
     async def test_takeover_only_does_not_handle_other_commands(self):
         self.config["takeover_only"] = True
@@ -272,7 +351,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_words_and_domain_overrides_apply(self):
         await self.run_command("/违禁词新增 orange", admin=True)
         self.assertIn("orange", (await self.run_command("/违禁词列表", admin=True))[0])
-        self.assertIn("违禁词", (await self.run_command("orange"))[0])
+        self.assertIn("违禁词", reply_text((await self.run_command("orange"))[0]))
         await self.run_command("/违禁词移除 orange", admin=True)
         await self.run_command("/域名白名单新增 example.com", admin=True)
         group = self.plugin.group(self.key)

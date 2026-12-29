@@ -26,7 +26,7 @@ function group(key) { return { key, flags: { AI: true }, takeover: { active: fal
   workbench: { counts: { keywords: 0, products: 1 }, keywords: {}, activities: [], products: [{ id: "product", title: "徽章", cost: 10, stock: 2 }], orders: [{ id: "order", title: "徽章", cost: 10, user: "fixture-member", status: "待核销" }], proposals: [], commands: [{ name: "关键词添加", description: "添加精确匹配回复", usage: "触发词|回复" }, { name: "活动创建", description: "创建活动", usage: "标题|人数" }] },
   settings: { spam_window: 10, spam_limit: 6, ad_daily_limit: 3, ad_cooldown: 3600, mute_seconds: 600, violation_action: "mute", blocked_words: [], allowed_domains: [], welcome_text: "Welcome {user}" },
   activity: [], announcements: [], rules: "", pending: [], ads: [], violations: [], feedback: [], leaderboard: [], reminders: [], poll: null, game_active: false }; }
-async function setup({ native = true, denied = false, realCatalog = false } = {}) {
+async function setup({ native = true, denied = false, realCatalog = false, lateBridge = false, catalogBroken = false, stateBroken = false } = {}) {
   const ids = {};
   const root = new Element("html");
   const html = fs.readFileSync(path.join(__dirname, "../views/leo-custom/index.html"), "utf8");
@@ -35,12 +35,13 @@ async function setup({ native = true, denied = false, realCatalog = false } = {}
   const walk = (node) => [node, ...node.children.flatMap(walk)];
   const document = { documentElement: root, createElement: (tag) => new Element(tag), getElementById: (id) => ids[id], querySelectorAll: (query) => walk(root).filter((node) => query === ".panel" ? node.className.split(" ").includes("panel") : query === "[data-tab]" ? node.dataset.tab : query === "[data-mutates]" ? node.dataset.mutates : query === "[data-countdown]" ? node.dataset.countdown : false) };
   const snapshot = { groups: [group("aiocqhttp:fixture-bot:fixture-a"), group("aiocqhttp:fixture-bot:fixture-b")], sync: "local", uptime: 60, services: {}, audit: [], timezone_offset: 8 };
+  const faults = { catalogBroken, stateBroken };
   const posts = [];
   const features = realCatalog ? JSON.parse(fs.readFileSync(path.join(__dirname, '../feature_manifest.json'), 'utf8')) : Array.from({ length: 100 }, (_, i) => ({ id: i + 1, category: i < 50 ? "管理" : "互动", name: `功能 ${i + 1}`, command: `/test${i + 1}`, permission: "成员", condition: "本机" }));
   const bridge = { ready: async () => ({}), t: (_, fallback) => fallback, onContext: () => () => {}, apiGet: async (endpoint) => {
-    if (endpoint === "catalog") return { features: structuredClone(features), count: 100 };
+    if (endpoint === "catalog") return faults.catalogBroken ? {} : { features: structuredClone(features), count: 100 };
     if (denied) throw new Error("dashboard_users 尚未授权");
-    return structuredClone(snapshot);
+    return faults.stateBroken ? {} : structuredClone(snapshot);
   }, apiPost: async (endpoint, data) => {
     assert.equal(endpoint, "operate"); posts.push(structuredClone(data));
     const selected = snapshot.groups.find((entry) => entry.key === data.group);
@@ -48,10 +49,12 @@ async function setup({ native = true, denied = false, realCatalog = false } = {}
     if (data.op === "maintenance_publish") { selected.maintenance_page = { ...data.draft }; selected.maintenance = Date.now() / 1000 + Number(data.draft.seconds || 300); }
     return { message: "saved" };
   } };
-  const window = native ? { AstrBotPluginView: bridge } : {};
-  const context = vm.createContext({ document, window, console, FormData: class { constructor(form) { this.values = new Map(walk(form).filter((node) => node.name).map((node) => [node.name, node.value])); } get(name) { return this.values.get(name); } }, Date, Promise, Set, Map });
+  const window = native && !lateBridge ? { AstrBotPluginView: bridge } : {};
+  const intervals = [];
+  const timers = lateBridge ? { setInterval: (callback) => { intervals.push(callback); return intervals.length; }, clearInterval: () => {} } : {};
+  const context = vm.createContext({ document, window, console, FormData: class { constructor(form) { this.values = new Map(walk(form).filter((node) => node.name).map((node) => [node.name, node.value])); } get(name) { return this.values.get(name); } }, Date, Promise, Set, Map, ...timers });
   const hooks = await vm.runInContext(`(async () => {${source}\nreturn { operate, refresh, renderCatalog, current }; })()`, context);
-  return { ids, document, hooks, posts, snapshot, walk };
+  return { ids, document, hooks, posts, snapshot, walk, window, bridge, intervals, faults };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -142,14 +145,15 @@ test("QQ 官方群组选单归一化并去重，操作保留原始会话键", as
   const second = "qq_official:33E4B813B0E:9DF7A2530B";
   const other = "qq_official:85F6AE28F0AE";
   const differentTail = "qq_official:qq_official:9DF7A2530C";
+  const unknownFormat = "qq_official:bot:extra:9DF7A2530B";
   const onebot = "aiocqhttp:fixture-bot:fixture-a";
-  app.snapshot.groups = [group(second), group(first), group(other), group(differentTail), group(onebot)];
+  app.snapshot.groups = [group(second), group(first), group(other), group(differentTail), group(unknownFormat), group(onebot)];
   await app.hooks.refresh();
   assert.deepEqual(app.ids.group.children.map((option) => option.textContent), [
-    "qq_official:9DF7A2530B", "qq_official:85F6AE28F0AE", "qq_official:9DF7A2530C", onebot,
+    "qq_official:9DF7A2530B", "qq_official:85F6AE28F0AE", "qq_official:9DF7A2530C", unknownFormat, onebot,
   ]);
-  assert.deepEqual(app.ids.group.children.map((option) => option.value), [second, other, differentTail, onebot]);
-  assert.match(app.ids.metrics.textContent, /已识别群组4/);
+  assert.deepEqual(app.ids.group.children.map((option) => option.value), [second, other, differentTail, unknownFormat, onebot]);
+  assert.match(app.ids.metrics.textContent, /已识别群组5/);
   app.ids.group.value = second;
   await app.ids.group.fire("change");
   app.snapshot.groups = [app.snapshot.groups[1], app.snapshot.groups[0], ...app.snapshot.groups.slice(2)];
@@ -158,7 +162,7 @@ test("QQ 官方群组选单归一化并去重，操作保留原始会话键", as
   assert.equal(app.hooks.current().key, second);
   await app.hooks.operate("feature", { name: "AI", enabled: false });
   assert.equal(app.posts[0].group, second);
-  assert.equal(app.snapshot.groups.length, 5);
+  assert.equal(app.snapshot.groups.length, 6);
 });
 test("destructive actions require the in-page dialog and cancel sends nothing", async () => {
   const app = await setup();
@@ -175,6 +179,30 @@ test("no host Bridge means no API calls or fake success", async () => {
   assert.match(app.ids.notice.textContent, /AstrBot v4.30.5/);
   assert.equal(app.ids.refresh.disabled, true);
   assert.equal(app.posts.length, 0);
+});
+test("延迟注入的 Bridge 可以加载真实群组资料", async () => {
+  const app = await setup({ lateBridge: true });
+  assert.match(app.ids.notice.textContent, /请从 AstrBot/);
+  app.window.AstrBotPluginView = app.bridge;
+  app.intervals[0]();
+  await flush();
+  assert.equal(app.ids.connection.textContent, "已连接至 AstrBot");
+  assert.equal(app.ids.group.children.length, 2);
+  assert.equal(app.hooks.current().key, app.snapshot.groups[0].key);
+});
+test("目录或群组回应异常时可单独恢复加载", async () => {
+  const app = await setup({ catalogBroken: true });
+  assert.equal(app.ids.group.children.length, 2);
+  assert.match(app.ids.notice.textContent, /功能目录暂时无法加载/);
+  app.faults.catalogBroken = false;
+  app.faults.stateBroken = true;
+  await app.hooks.refresh();
+  assert.match(app.ids.notice.textContent, /群组资料格式不正确/);
+  assert.equal(app.hooks.current(), undefined);
+  app.faults.stateBroken = false;
+  await app.hooks.refresh();
+  assert.equal(app.ids.group.children.length, 2);
+  assert.equal(app.ids["catalog-grid"].children.length, 100);
 });
 test("unprivileged accounts can browse the catalogue but see no group data", async () => {
   const app = await setup({ denied: true });
